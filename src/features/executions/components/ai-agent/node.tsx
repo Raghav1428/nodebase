@@ -15,6 +15,10 @@ import Image from "next/image";
 
 type AiAgentNodeData = {
     variableName?: string;
+    maxIterations?: number;
+    tokenBudget?: number;
+    trimStrategy?: "heuristic" | "none";
+    exposeMemoryAsTools?: boolean;
 }
 
 type AiAgentNodeType = Node<AiAgentNodeData>
