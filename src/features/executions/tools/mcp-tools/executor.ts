@@ -86,7 +86,7 @@ export const mcpToolsExecutor: NodeExecutor<McpToolsData> = async ({ data, nodeI
             resultContext._mcpToolNames = schemasResult.toolNames;
             resultContext._mcpCleanup = schemasResult.cleanup;
         } else if (mcpMode === 'executeTool') {
-            const toolName = context._mcpToolName as string;
+            const toolName = context._mcpToolName as string | undefined;
             const toolArgs = context._mcpToolArgs as Record<string, unknown>;
             if (!toolName) {
                  throw new Error("Missing _mcpToolName in context for executeTool mode");

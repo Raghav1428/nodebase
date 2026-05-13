@@ -87,7 +87,18 @@ describe("Executor context contract", () => {
   });
 
   it("AgentResult shape matches expected structure", () => {
-    // Document the expected shape of the result object
+    // Construct a mock AgentResult matching the runtime contract
+    const mockResult = {
+      response: "Hello world",
+      model: "claude-haiku-4-5-20251001",
+      provider: "ANTHROPIC_CHAT_MODEL",
+      iterations: 2,
+      limitReached: false,
+      toolsUsed: ["get-forecast"],
+      chatHistoryLength: 5,
+    };
+
+    // Validate expected keys are present
     const expectedKeys = [
       "response",
       "model",
@@ -98,10 +109,17 @@ describe("Executor context contract", () => {
       "chatHistoryLength",
     ];
 
-    // Import the type to ensure it matches
-    // (This is a compile-time check via TypeScript, runtime assertion here)
     for (const key of expectedKeys) {
-      expect(typeof key).toBe("string");
+      expect(mockResult).toHaveProperty(key);
     }
+
+    // Validate types match the documented contract
+    expect(typeof mockResult.response).toBe("string");
+    expect(typeof mockResult.model).toBe("string");
+    expect(typeof mockResult.provider).toBe("string");
+    expect(typeof mockResult.iterations).toBe("number");
+    expect(typeof mockResult.limitReached).toBe("boolean");
+    expect(Array.isArray(mockResult.toolsUsed)).toBe(true);
+    expect(typeof mockResult.chatHistoryLength).toBe("number");
   });
 });

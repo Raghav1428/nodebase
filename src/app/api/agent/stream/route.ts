@@ -25,11 +25,15 @@ function formatSSE(event: string, data: unknown): string {
 /**
  * POST /api/agent/stream
  *
- * SSE streaming agent execution endpoint.
+ * SSE streaming agent execution endpoint (fire-and-forget).
  *
  * Event ordering:
- *   status → (tool_call → tool_result)* → done
+ *   status (initial) → done (with eventId)
  *   OR: status → error
+ *
+ * The stream does NOT emit intermediate tool_call / tool_result events.
+ * The client should use the returned eventId to poll for the final result
+ * via the executions API (tRPC executions.getOne).
  *
  * Sends heartbeat pings every 15s to prevent proxy disconnects.
  */

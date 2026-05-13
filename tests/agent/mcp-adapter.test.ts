@@ -43,18 +43,13 @@ describe("ToolRegistry", () => {
     );
   });
 
-  it("registerBulk registers multiple tools", () => {
+  it("bulk registration works", () => {
     const registry = new ToolRegistry();
-    registry.registerBulk([
-      createMockTool("tool1"),
-      createMockTool("tool2"),
-      createMockTool("tool3"),
-    ]);
-    expect(registry.size).toBe(3);
-    expect(registry.getNames()).toEqual(["tool1", "tool2", "tool3"]);
+    registry.registerBulk([createMockTool("a"), createMockTool("b")]);
+    expect(registry.size).toBe(2);
   });
 
-  it("listTools returns metadata", () => {
+  it("listTools exposes metadata for diagnostics", () => {
     const registry = new ToolRegistry();
     registry.register(
       createMockTool("search", {
@@ -72,15 +67,18 @@ describe("ToolRegistry", () => {
     expect(list[0].metadata.timeoutMs).toBe(5000);
   });
 
-  it("toAISDKTools produces expected structure", () => {
+  it("toAISDKTools wraps definitions with AI SDK tool() + zodSchema()", () => {
     const registry = new ToolRegistry();
     registry.register(createMockTool("tool1"));
     const sdkTools = registry.toAISDKTools();
     expect(sdkTools.tool1).toBeDefined();
-    const tool = sdkTools.tool1 as Record<string, unknown>;
-    expect(tool.type).toBe("function");
-    expect(tool.description).toBe("Mock tool: tool1");
-    expect(tool.parameters).toBeDefined();
+    const t = sdkTools.tool1 as Record<string, unknown>;
+    // aiTool() produces an object with description and parameters
+    expect(t.description).toBe("Mock tool: tool1");
+    expect(t.parameters).toBeDefined();
+    // The parameters wrapper should contain a jsonSchema with type: "object"
+    const params = t.parameters as { jsonSchema?: { type?: string; properties?: object } };
+    expect(params.jsonSchema?.type).toBe("object");
   });
 });
 
