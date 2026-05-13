@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, expect, it } from "vitest";
 
 /**
  * Compatibility test for executor.ts thin entrypoint.
@@ -13,6 +13,7 @@ describe("Executor context contract", () => {
   const CLEANED_KEYS = [
     "_workflowId",
     "_agentNodeId",
+    "_sessionId",
     "_chatHistory",
     "_chatModelResponse",
     "_postgresOperation",
@@ -34,17 +35,24 @@ describe("Executor context contract", () => {
     "_mcpToolArgs",
     "_chatModelToolCalls",
     "_mcpToolResult",
+    "_agentIteration",
+    "_chatModelResponseMessages",
+    "_messagesToSave",
+    "_runId",
   ];
 
   it("defines the expected internal context keys for cleanup", () => {
     // This test documents the contract. If any key is removed from the
     // cleanup list in executor.ts, this test should be updated accordingly.
+    expect(CLEANED_KEYS).toHaveLength(28);
     expect(CLEANED_KEYS).toContain("_agentMessages");
     expect(CLEANED_KEYS).toContain("_agentTools");
     expect(CLEANED_KEYS).toContain("_chatModelResponse");
     expect(CLEANED_KEYS).toContain("_chatModelToolCalls");
     expect(CLEANED_KEYS).toContain("_mcpToolSchemas");
     expect(CLEANED_KEYS).toContain("_mcpToolResult");
+    expect(CLEANED_KEYS).toContain("_agentIteration");
+    expect(CLEANED_KEYS).toContain("_chatModelResponseMessages");
   });
 
   it("chat model executors receive _agentMessages and _agentTools", () => {

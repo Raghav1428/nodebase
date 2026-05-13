@@ -1,5 +1,5 @@
 import { jsonSchema } from "ai";
-import type { ToolDefinition, ToolMetadata, DEFAULT_TOOL_METADATA } from "../types";
+import type { ToolDefinition, ToolMetadata } from "../types";
 
 /**
  * Central tool registry for the AI Agent.
@@ -58,9 +58,15 @@ export class ToolRegistry {
   /**
    * List tools with their metadata (useful for diagnostics).
    */
-  listTools(): Array<{ name: string; description: string; metadata: ToolMetadata }> {
+  listTools(): Array<{
+    name: string;
+    source?: ToolDefinition["source"];
+    description: string;
+    metadata: ToolMetadata;
+  }> {
     return this.getAll().map((t) => ({
       name: t.name,
+      source: t.source,
       description: t.description,
       metadata: t.metadata,
     }));

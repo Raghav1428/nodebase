@@ -1,5 +1,5 @@
-import type { ZodType } from "zod";
 import type { Realtime } from "@inngest/realtime";
+import type { ZodType } from "zod";
 import type { StepTools, WorkflowContext } from "@/features/executions/types";
 
 // ---------------------------------------------------------------------------
@@ -40,6 +40,7 @@ export const DEFAULT_TOOL_METADATA: ToolMetadata = {
 
 export interface ToolDefinition {
   name: string;
+  source?: "mcp" | "memory" | "custom";
   description: string;
   /** Zod schema for validating tool arguments */
   parameters: ZodType;
@@ -89,6 +90,13 @@ export interface ChatMessageWithRole {
   content: string;
 }
 
+export interface MemoryMessageRecord {
+  role: string;
+  contentText: string;
+  contentJson?: unknown;
+  metadata?: Record<string, unknown>;
+}
+
 /** AI SDK compatible message used throughout the agent */
 export type AgentMessage = {
   role: string;
@@ -115,6 +123,7 @@ export interface AgentConfig {
   fallbackModelNode?: ConnectedNode;
   databaseNode?: ConnectedNode;
   toolsNode?: ConnectedNode;
+  exposeMemoryAsTools?: boolean;
   maxIterations: number;
   tokenBudget: number;
   trimStrategy: "heuristic" | "none";
@@ -173,7 +182,9 @@ export interface OrchestratorDeps {
   step: StepTools;
   publish: Realtime.PublishFn;
   userId: string;
-  getExecutor: (type: string) => (params: {
+  getExecutor: (
+    type: string,
+  ) => (params: {
     data: Record<string, unknown>;
     nodeId: string;
     userId: string;
@@ -188,9 +199,23 @@ export interface OrchestratorDeps {
 // ---------------------------------------------------------------------------
 
 export type SSEEvent =
-  | { event: "status"; data: { iteration: number; phase: "thinking" | "tool_calling" } }
-  | { event: "tool_call"; data: { toolName: string; args: Record<string, unknown> } }
-  | { event: "tool_result"; data: { toolName: string; output: string; isError: boolean; durationMs: number } }
+  | {
+      event: "status";
+      data: { iteration: number; phase: "thinking" | "tool_calling" };
+    }
+  | {
+      event: "tool_call";
+      data: { toolName: string; args: Record<string, unknown> };
+    }
+  | {
+      event: "tool_result";
+      data: {
+        toolName: string;
+        output: string;
+        isError: boolean;
+        durationMs: number;
+      };
+    }
   | { event: "chunk"; data: { text: string } }
   | { event: "done"; data: AgentResult }
   | { event: "error"; data: { message: string; code: string } };

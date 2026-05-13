@@ -47,12 +47,27 @@ function estimateMessageTokens(message: AgentMessage): number {
   return estimateTokens(JSON.stringify(message.content));
 }
 
+/** Assistant turn that invoked tools (must stay paired with following `role: tool` messages). */
+function messageHasToolCallParts(message: AgentMessage): boolean {
+  if (message.role !== "assistant" || !Array.isArray(message.content)) {
+    return false;
+  }
+  return message.content.some(
+    (part) =>
+      part &&
+      typeof part === "object" &&
+      (part as { type?: string }).type === "tool-call",
+  );
+}
+
 /**
  * Identifies the hard minimum preserved window:
  * - System prompt (first message if role === 'system')
  * - Last user message
  * - Last assistant message
  * - All tool messages from the latest tool-call cycle
+ * - Every assistant message that contains tool-call parts, plus all immediately
+ *   following `role: tool` messages (required for Anthropic message ordering)
  *
  * These messages are NEVER trimmed regardless of token budget.
  */
@@ -91,6 +106,20 @@ function getPreservedIndices(messages: AgentMessage[]): Set<number> {
       break;
     } else if (messages[i].role !== "tool") {
       break;
+    }
+  }
+
+  // Anthropic (and the AI SDK) require every tool-call assistant turn to be
+  // followed immediately by tool results. When the last message is a plain
+  // assistant reply, the backward scan above never marks earlier tool cycles;
+  // preserve each assistant-with-tool-calls plus all consecutive `tool` rows.
+  for (let i = 0; i < messages.length; i++) {
+    if (!messageHasToolCallParts(messages[i])) continue;
+    preserved.add(i);
+    let j = i + 1;
+    while (j < messages.length && messages[j].role === "tool") {
+      preserved.add(j);
+      j++;
     }
   }
 

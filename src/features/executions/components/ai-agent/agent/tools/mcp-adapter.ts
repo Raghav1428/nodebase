@@ -1,7 +1,10 @@
-import type { ConnectedNode, ToolDefinition, OrchestratorDeps } from "../types";
-import { DEFAULT_TOOL_METADATA } from "../types";
-import { getMcpToolSchemas, executeMcpTool } from "@/features/executions/tools/mcp-tools/native-mcp-tools";
 import { getMcpConfigFromNodeData } from "@/features/executions/tools/mcp-tools/executor";
+import {
+  executeMcpTool,
+  getMcpToolSchemas,
+} from "@/features/executions/tools/mcp-tools/native-mcp-tools";
+import type { ConnectedNode, OrchestratorDeps, ToolDefinition } from "../types";
+import { DEFAULT_TOOL_METADATA } from "../types";
 
 /**
  * Result of loading MCP tools — includes tool definitions and cleanup function.
@@ -24,7 +27,7 @@ export interface McpLoadResult {
  */
 export async function loadMcpTools(
   toolsNode: ConnectedNode,
-  deps: OrchestratorDeps,
+  _deps: OrchestratorDeps,
 ): Promise<McpLoadResult> {
   const mcpConfig = getMcpConfigFromNodeData(
     toolsNode.data as {
@@ -50,6 +53,7 @@ export async function loadMcpTools(
 
     tools.push({
       name: toolName,
+      source: "mcp",
       description: schema.description || `MCP tool: ${toolName}`,
       // MCP tools accept arbitrary JSON args — use permissive schema
       parameters: z.record(z.string(), z.unknown()),

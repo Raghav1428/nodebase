@@ -128,7 +128,7 @@ describe("Retry policy", () => {
 
   it("handles tool timeout", async () => {
     const executeFn = vi.fn().mockImplementation(
-      () => new Promise((resolve) => setTimeout(resolve, 10_000)),
+      () => new Promise(() => {}), // never resolves — deterministic timeout
     );
 
     const registry = new ToolRegistry();

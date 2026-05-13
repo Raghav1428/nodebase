@@ -1,25 +1,61 @@
+import { createId } from "@paralleldrive/cuid2";
+import Handlebars from "handlebars";
+import { aiAgentChannel } from "@/inngest/channels/ai-agent";
+import { createActionRequests } from "./engine/create-action-requests";
+import { executeActions } from "./engine/execute-actions";
+import { toMemoryMessageInput, stripAssistantToolInvocationParts } from "./memory/limits";
+import { loadChatHistory, saveMessages } from "./memory/store";
+import { trimMessages } from "./memory/trim";
+import { createOutputParser } from "./output-parser";
+import { createDbTools } from "./tools/db-tools";
+import { loadMcpTools, type McpLoadResult } from "./tools/mcp-adapter";
+import { ToolRegistry } from "./tools/registry";
 import type {
   AgentConfig,
   AgentMessage,
   AgentResult,
   ChatMessageWithRole,
-  ConnectedNode,
   OrchestratorDeps,
   RawToolCall,
 } from "./types";
 import { DEFAULT_AGENT_CONFIG } from "./types";
-import { ToolRegistry } from "./tools/registry";
-import { loadMcpTools, type McpLoadResult } from "./tools/mcp-adapter";
-import { createDbTools } from "./tools/db-tools";
-import { loadChatHistory, saveMessage } from "./memory/store";
-import { trimMessages } from "./memory/trim";
-import { createActionRequests } from "./engine/create-action-requests";
-import { executeActions } from "./engine/execute-actions";
-import { createOutputParser } from "./output-parser";
-import { aiAgentChannel } from "@/inngest/channels/ai-agent";
-import Handlebars from "handlebars";
-import type { McpToolsData } from "@/features/executions/tools/mcp-tools/executor";
-import type { NodeType } from "@/generated/prisma";
+
+export function shouldExposeMemoryAsTools(
+  config: Pick<AgentConfig, "databaseNode" | "exposeMemoryAsTools">,
+): boolean {
+  return !!config.databaseNode && config.exposeMemoryAsTools === true;
+}
+
+function toolCallIdSetFromLoop(
+  loopToolCalls: Array<{ toolCallId?: string; id?: string }>,
+): Set<string> {
+  return new Set(
+    loopToolCalls
+      .map((t) => (t.toolCallId || t.id) as string | undefined)
+      .filter((x): x is string => !!x),
+  );
+}
+
+function assistantMessageCoversToolCallIds(
+  msg: { role: string; content: unknown },
+  requiredIds: Set<string>,
+): boolean {
+  if (msg.role !== "assistant" || requiredIds.size === 0) return false;
+  const c = msg.content;
+  if (!Array.isArray(c)) return false;
+  const found = new Set<string>();
+  for (const part of c) {
+    if (!part || typeof part !== "object") continue;
+    const p = part as Record<string, unknown>;
+    if (p.type === "tool-call" && typeof p.toolCallId === "string") {
+      found.add(p.toolCallId);
+    }
+  }
+  for (const id of requiredIds) {
+    if (!found.has(id)) return false;
+  }
+  return true;
+}
 
 /**
  * AI Agent Orchestrator — the heart of the ReAct loop.
@@ -37,14 +73,26 @@ export async function runAgent(
   config: AgentConfig,
   deps: OrchestratorDeps,
 ): Promise<{ result: AgentResult; updatedContext: Record<string, unknown> }> {
-  const maxIterations = config.maxIterations || DEFAULT_AGENT_CONFIG.maxIterations;
+  const maxIterations =
+    config.maxIterations || DEFAULT_AGENT_CONFIG.maxIterations;
   const tokenBudget = config.tokenBudget || DEFAULT_AGENT_CONFIG.tokenBudget;
   const trimStrategy = config.trimStrategy || DEFAULT_AGENT_CONFIG.trimStrategy;
+  const sessionId =
+    typeof deps.context._sessionId === "string" && deps.context._sessionId
+      ? deps.context._sessionId
+      : "default";
+  const runId = createId();
 
   // Track state
   const toolsUsed = new Set<string>();
   let mcpLoadResult: McpLoadResult | undefined;
   let updatedContext = { ...deps.context };
+  const memoryConfig = {
+    workflowId: config.workflowId,
+    agentNodeId: config.agentNodeId,
+    sessionId,
+    runId,
+  };
 
   try {
     // -----------------------------------------------------------------------
@@ -54,50 +102,53 @@ export async function runAgent(
 
     // Load MCP tools if tools node is connected
     if (config.toolsNode) {
+      const toolsNode = config.toolsNode;
       // Publish MCP loading status so the frontend shows the indicator
-      await deps.step.run(`publish-mcp-loading-${config.toolsNode.id}`, async () => {
+      await deps.step.run(`publish-mcp-loading-${toolsNode.id}`, async () => {
         await deps.publish(
-          (await import("@/inngest/channels/mcp-tools")).mcpToolsChannel().status({
-            nodeId: config.toolsNode!.id,
-            status: "loading",
-          }),
+          (await import("@/inngest/channels/mcp-tools"))
+            .mcpToolsChannel()
+            .status({
+              nodeId: toolsNode.id,
+              status: "loading",
+            }),
         );
       });
 
       try {
-        mcpLoadResult = await loadMcpTools(config.toolsNode, deps);
+        mcpLoadResult = await loadMcpTools(toolsNode, deps);
         registry.registerBulk(mcpLoadResult.tools);
 
         // Publish MCP success status
-        await deps.step.run(`publish-mcp-success-${config.toolsNode.id}`, async () => {
+        await deps.step.run(`publish-mcp-success-${toolsNode.id}`, async () => {
           await deps.publish(
-            (await import("@/inngest/channels/mcp-tools")).mcpToolsChannel().status({
-              nodeId: config.toolsNode!.id,
-              status: "success",
-            }),
+            (await import("@/inngest/channels/mcp-tools"))
+              .mcpToolsChannel()
+              .status({
+                nodeId: toolsNode.id,
+                status: "success",
+              }),
           );
         });
       } catch (mcpError) {
         // Publish MCP error status
-        await deps.step.run(`publish-mcp-error-${config.toolsNode.id}`, async () => {
+        await deps.step.run(`publish-mcp-error-${toolsNode.id}`, async () => {
           await deps.publish(
-            (await import("@/inngest/channels/mcp-tools")).mcpToolsChannel().status({
-              nodeId: config.toolsNode!.id,
-              status: "error",
-            }),
+            (await import("@/inngest/channels/mcp-tools"))
+              .mcpToolsChannel()
+              .status({
+                nodeId: toolsNode.id,
+                status: "error",
+              }),
           );
         });
         throw mcpError;
       }
     }
 
-    // Load DB tools if database node is connected
-    if (config.databaseNode) {
-      const dbTools = createDbTools(
-        config.databaseNode,
-        { workflowId: config.workflowId, agentNodeId: config.agentNodeId },
-        deps,
-      );
+    // Memory nodes are not exposed as tools unless explicitly enabled.
+    if (config.databaseNode && shouldExposeMemoryAsTools(config)) {
+      const dbTools = createDbTools(config.databaseNode, memoryConfig, deps);
       registry.registerBulk(dbTools);
     }
 
@@ -105,14 +156,16 @@ export async function runAgent(
     // Step 1: Load chat history and build initial messages
     // -----------------------------------------------------------------------
     let chatHistory: ChatMessageWithRole[] = [];
+    let memoryMessages: AgentMessage[] = [];
 
     if (config.databaseNode) {
       const historyResult = await loadChatHistory(
         config.databaseNode,
-        { workflowId: config.workflowId, agentNodeId: config.agentNodeId },
+        memoryConfig,
         deps,
       );
       chatHistory = historyResult.chatHistory;
+      memoryMessages = historyResult.messages;
     }
 
     // Build user prompt from the model node's data
@@ -124,60 +177,65 @@ export async function runAgent(
 
     // Build messages array
     let messages: AgentMessage[] = [
-      ...chatHistory.map((msg) => ({ role: msg.role, content: msg.content })),
+      ...(config.databaseNode
+        ? memoryMessages
+        : chatHistory.map((msg) => ({ role: msg.role, content: msg.content }))),
       { role: "user", content: userPrompt },
     ];
+    const turnMessages: AgentMessage[] = userPrompt
+      ? [{ role: "user", content: userPrompt }]
+      : [];
 
     // Trim messages to token budget
     messages = trimMessages(messages, tokenBudget, trimStrategy);
 
     // -----------------------------------------------------------------------
-    // Step 2: Save the user prompt to DB
-    // -----------------------------------------------------------------------
-    if (config.databaseNode && userPrompt) {
-      updatedContext = await saveMessage(
-        config.databaseNode,
-        userPrompt,
-        "user",
-        { workflowId: config.workflowId, agentNodeId: config.agentNodeId },
-        { ...deps, context: updatedContext },
-      );
-    }
-
-    // -----------------------------------------------------------------------
-    // Step 3: ReAct loop
+    // Step 2: ReAct loop
     // -----------------------------------------------------------------------
     let finalResponse = "";
     let iterations = 0;
     let limitReached = false;
 
     // Prepare AI SDK tools for generateText.
-    // CRITICAL: For MCP tools, use the native tool schemas from the MCP server
-    // (they contain the real JSON Schema parameter definitions like latitude/longitude).
-    // The registry's toAISDKTools() loses parameter info because the adapter uses
-    // a permissive z.record() schema — the model then doesn't know what args to pass.
+    // Merge MCP native schemas (with real JSON Schema param definitions) and
+    // registry tools (DB tools like query_chat_history) so both are available.
     let agentToolsForModel: Record<string, unknown> | undefined;
-    if (mcpLoadResult && Object.keys(mcpLoadResult.nativeToolSchemas).length > 0) {
-      agentToolsForModel = mcpLoadResult.nativeToolSchemas;
-    } else {
-      const aiSdkTools = registry.size > 0 ? registry.toAISDKTools() : undefined;
-      if (aiSdkTools && Object.keys(aiSdkTools).length > 0) {
-        agentToolsForModel = aiSdkTools;
-      }
+    const mergedTools: Record<string, unknown> = {};
+
+    // Add registry tools (DB tools, etc.) — uses toAISDKTools() conversion
+    const aiSdkTools = registry.size > 0 ? registry.toAISDKTools() : undefined;
+    if (aiSdkTools) {
+      Object.assign(mergedTools, aiSdkTools);
+    }
+
+    // Overlay MCP native schemas (they have the real JSON Schema parameter defs)
+    // This overwrites any registry entries for MCP tools with the native versions
+    if (
+      mcpLoadResult &&
+      Object.keys(mcpLoadResult.nativeToolSchemas).length > 0
+    ) {
+      Object.assign(mergedTools, mcpLoadResult.nativeToolSchemas);
+    }
+
+    if (Object.keys(mergedTools).length > 0) {
+      agentToolsForModel = mergedTools;
     }
 
     while (iterations < maxIterations) {
       iterations++;
 
       // Publish iteration status
-      await deps.step.run(`agent-status-iter-${iterations}-${config.agentNodeId}`, async () => {
-        await deps.publish(
-          aiAgentChannel().status({
-            nodeId: config.agentNodeId,
-            status: "loading",
-          }),
-        );
-      });
+      await deps.step.run(
+        `agent-status-iter-${iterations}-${config.agentNodeId}`,
+        async () => {
+          await deps.publish(
+            aiAgentChannel().status({
+              nodeId: config.agentNodeId,
+              status: "loading",
+            }),
+          );
+        },
+      );
 
       // Call the chat model executor
       let modelNode = config.modelNode;
@@ -246,20 +304,33 @@ export async function runAgent(
           | Array<{ role: string; content: unknown }>
           | undefined;
 
-        // Find the assistant message from SDK response (contains tool-call parts with provider metadata)
-        const sdkAssistantMsg = responseMessages?.find(
-          (m) => m.role === "assistant"
-        );
+        const requiredToolCallIds = toolCallIdSetFromLoop(loopToolCalls);
+
+        let sdkAssistantMsg: { role: string; content: unknown } | undefined;
+        if (responseMessages?.length) {
+          for (let i = responseMessages.length - 1; i >= 0; i--) {
+            const m = responseMessages[i];
+            if (assistantMessageCoversToolCallIds(m, requiredToolCallIds)) {
+              sdkAssistantMsg = m;
+              break;
+            }
+          }
+        }
 
         if (sdkAssistantMsg) {
           // Use the SDK's pre-built assistant message (preserves thought_signature etc.)
-          messages.push(sdkAssistantMsg as unknown as (typeof messages)[number]);
+          const assistantMessage =
+            sdkAssistantMsg as unknown as (typeof messages)[number];
+          messages.push(assistantMessage);
+          turnMessages.push(assistantMessage);
         } else {
           // Fallback: manually construct (works for providers that don't need extra metadata)
-          messages.push({
+          const assistantMessage: AgentMessage = {
             role: "assistant",
             content: [
-              ...(loopResponse ? [{ type: "text" as const, text: loopResponse }] : []),
+              ...(loopResponse
+                ? [{ type: "text" as const, text: loopResponse }]
+                : []),
               ...loopToolCalls.map((t) => ({
                 type: "tool-call" as const,
                 toolCallId: (t.toolCallId || t.id) as string,
@@ -267,14 +338,19 @@ export async function runAgent(
                 input: t.args || t.arguments || t.input || {},
               })),
             ] as unknown,
-          });
+          };
+          messages.push(assistantMessage);
+          turnMessages.push(assistantMessage);
         }
 
         // Normalize raw tool calls
         const rawToolCalls: RawToolCall[] = loopToolCalls.map((t) => ({
           toolCallId: (t.toolCallId || t.id) as string,
           toolName: (t.toolName || t.name) as string,
-          args: (t.args || t.arguments || t.input || {}) as Record<string, unknown>,
+          args: (t.args || t.arguments || t.input || {}) as Record<
+            string,
+            unknown
+          >,
         }));
 
         // Create validated action requests
@@ -287,19 +363,24 @@ export async function runAgent(
           },
         });
 
-        // Push tool results as tool messages (AI SDK v5 ModelMessage format)
-        // output must be LanguageModelV2ToolResultOutput:
-        //   { type: 'text', value: string }
-        //   { type: 'json', value: JSONValue }
-        //   { type: 'error-text', value: string }
-        //   { type: 'error-json', value: JSONValue }
+        // One `role: tool` message with all results (AI SDK v5). Anthropic rejects
+        // multiple consecutive tool messages after a single assistant `tool_use` turn.
+        const toolResultParts: Array<{
+          type: "tool-result";
+          toolCallId: string;
+          toolName: string;
+          output: { type: string; value: unknown };
+        }> = [];
+
         for (const toolResult of toolResults) {
           let outputObj: { type: string; value: unknown };
 
           if (toolResult.isError) {
-            outputObj = { type: "error-text", value: String(toolResult.output) };
+            outputObj = {
+              type: "error-text",
+              value: String(toolResult.output),
+            };
           } else {
-            // Try to parse as JSON for structured output
             try {
               const parsed = JSON.parse(toolResult.output);
               outputObj = { type: "json", value: parsed };
@@ -308,18 +389,20 @@ export async function runAgent(
             }
           }
 
-          messages.push({
-            role: "tool",
-            content: [
-              {
-                type: "tool-result" as const,
-                toolCallId: toolResult.toolCallId,
-                toolName: toolResult.toolName,
-                output: outputObj,
-              },
-            ] as unknown,
+          toolResultParts.push({
+            type: "tool-result",
+            toolCallId: toolResult.toolCallId,
+            toolName: toolResult.toolName,
+            output: outputObj,
           });
         }
+
+        const toolMessage: AgentMessage = {
+          role: "tool",
+          content: toolResultParts as unknown,
+        };
+        messages.push(toolMessage);
+        turnMessages.push(toolMessage);
 
         // Re-trim messages if they've grown
         messages = trimMessages(messages, tokenBudget, trimStrategy);
@@ -332,6 +415,7 @@ export async function runAgent(
       // -------------------------------------------------------------------
       if (loopResponse) {
         finalResponse = loopResponse;
+        turnMessages.push({ role: "assistant", content: finalResponse });
         break;
       }
     }
@@ -343,6 +427,7 @@ export async function runAgent(
         "I've reached the maximum number of reasoning steps. " +
         "Based on what I've gathered so far, I wasn't able to formulate a complete answer. " +
         "Please try again with a more specific question or increase the iteration limit.";
+      turnMessages.push({ role: "assistant", content: finalResponse });
     }
 
     // -----------------------------------------------------------------------
@@ -366,14 +451,25 @@ export async function runAgent(
     }
 
     // -----------------------------------------------------------------------
-    // Step 5: Save final response to DB and cleanup
+    // Step 5: Save completed turn to DB and cleanup
     // -----------------------------------------------------------------------
-    if (config.databaseNode && finalResponse) {
-      updatedContext = await saveMessage(
+    const messagesToPersist = turnMessages.filter(
+      (m) => m.role === "user" || m.role === "assistant",
+    );
+    if (config.databaseNode && messagesToPersist.length > 0 && finalResponse) {
+      updatedContext = await saveMessages(
         config.databaseNode,
-        finalResponse,
-        "assistant",
-        { workflowId: config.workflowId, agentNodeId: config.agentNodeId },
+        messagesToPersist.map((message, sequence) =>
+          toMemoryMessageInput(
+            stripAssistantToolInvocationParts(message),
+            {
+              runId,
+              sequence,
+              completed: true,
+            },
+          ),
+        ),
+        memoryConfig,
         { ...deps, context: updatedContext },
       );
     }
@@ -414,12 +510,17 @@ export async function runAgent(
 
     // Add DB result info
     if (config.databaseNode) {
-      const postgresResult = updatedContext._postgresResult as Record<string, unknown> | undefined;
-      const mongodbResult = updatedContext._mongodbResult as Record<string, unknown> | undefined;
+      const postgresResult = updatedContext._postgresResult as
+        | Record<string, unknown>
+        | undefined;
+      const mongodbResult = updatedContext._mongodbResult as
+        | Record<string, unknown>
+        | undefined;
 
       if (config.databaseNode.type === "POSTGRES" && postgresResult) {
         agentResult.postgresResult = {
-          chatHistory: (postgresResult.chatHistory as ChatMessageWithRole[]) || [],
+          chatHistory:
+            (postgresResult.chatHistory as ChatMessageWithRole[]) || [],
           saved: (postgresResult.saved as boolean) || false,
           tableName: (postgresResult.tableName as string) || "",
         };
@@ -427,7 +528,8 @@ export async function runAgent(
 
       if (config.databaseNode.type === "MONGODB" && mongodbResult) {
         agentResult.mongodbResult = {
-          chatHistory: (mongodbResult.chatHistory as ChatMessageWithRole[]) || [],
+          chatHistory:
+            (mongodbResult.chatHistory as ChatMessageWithRole[]) || [],
           saved: (mongodbResult.saved as boolean) || false,
           collectionName: (mongodbResult.collectionName as string) || "",
         };

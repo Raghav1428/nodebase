@@ -1,7 +1,47 @@
-import type { WorkflowContext, StepTools } from "@/features/executions/types";
-import type { Realtime } from "@inngest/realtime";
-import type { NodeType } from "@/generated/prisma";
-import type { ConnectedNode, ChatMessageWithRole, AgentMessage, OrchestratorDeps } from "../types";
+import type { WorkflowContext } from "@/features/executions/types";
+import type {
+  AgentMessage,
+  ChatMessageWithRole,
+  ConnectedNode,
+  MemoryMessageRecord,
+  OrchestratorDeps,
+} from "../types";
+import {
+  type MemoryMessageInput,
+  type SerializedMemoryMessage,
+  serializeMemoryMessage,
+  stripAssistantToolInvocationParts,
+} from "./limits";
+
+type MemoryConfig = {
+  workflowId: string;
+  agentNodeId: string;
+  sessionId?: string;
+  runId?: string;
+};
+
+function getSessionId(config: MemoryConfig): string {
+  return config.sessionId || "default";
+}
+
+function toAgentMessage(record: MemoryMessageRecord): AgentMessage {
+  return {
+    role: record.role,
+    content: record.contentJson ?? record.contentText,
+  };
+}
+
+function toChatHistory(records: MemoryMessageRecord[]): ChatMessageWithRole[] {
+  return records
+    .filter(
+      (msg): msg is MemoryMessageRecord & { role: "user" | "assistant" } =>
+        msg.role === "user" || msg.role === "assistant",
+    )
+    .map((msg) => ({
+      role: msg.role,
+      content: msg.contentText,
+    }));
+}
 
 /**
  * Loads chat history from the connected database node.
@@ -9,7 +49,7 @@ import type { ConnectedNode, ChatMessageWithRole, AgentMessage, OrchestratorDeps
  */
 export async function loadChatHistory(
   dbNode: ConnectedNode,
-  config: { workflowId: string; agentNodeId: string },
+  config: MemoryConfig,
   deps: OrchestratorDeps,
 ): Promise<{
   chatHistory: ChatMessageWithRole[];
@@ -28,6 +68,7 @@ export async function loadChatHistory(
       ...deps.context,
       _workflowId: config.workflowId,
       _agentNodeId: config.agentNodeId,
+      _sessionId: getSessionId(config),
       [operationKey]: "query",
     },
     step: deps.step,
@@ -37,13 +78,27 @@ export async function loadChatHistory(
   const resultKey =
     dbNode.type === "POSTGRES" ? "_postgresResult" : "_mongodbResult";
   const dbResult = (updatedContext[resultKey] as Record<string, unknown>) || {};
-  const chatHistory = (dbResult.chatHistory as ChatMessageWithRole[]) || [];
+  const memoryMessages =
+    (dbResult.messages as MemoryMessageRecord[] | undefined) || [];
+  const chatHistory =
+    memoryMessages.length > 0
+      ? toChatHistory(memoryMessages)
+      : (dbResult.chatHistory as ChatMessageWithRole[]) || [];
 
-  // Convert to AgentMessage format
-  const messages: AgentMessage[] = chatHistory.map((msg) => ({
-    role: msg.role,
-    content: msg.content,
-  }));
+  const messages: AgentMessage[] =
+    memoryMessages.length > 0
+      ? memoryMessages
+          // Tool-role messages are ephemeral to a single run — they must
+          // never be replayed because the matching tool_use assistant turn
+          // is stripped, causing Anthropic's strict ordering to reject.
+          .filter((r) => r.role !== "tool")
+          .map((r) =>
+            stripAssistantToolInvocationParts(toAgentMessage(r)),
+          )
+      : chatHistory.map((msg) => ({
+          role: msg.role,
+          content: msg.content,
+        }));
 
   return { chatHistory, messages, rawResult: dbResult };
 }
@@ -56,13 +111,31 @@ export async function saveMessage(
   dbNode: ConnectedNode,
   message: string,
   role: "user" | "assistant",
-  config: { workflowId: string; agentNodeId: string },
+  config: MemoryConfig,
   deps: OrchestratorDeps,
 ): Promise<WorkflowContext> {
   if (!message) return deps.context;
 
+  return saveMessages(dbNode, [{ role, content: message }], config, deps);
+}
+
+/**
+ * Saves a completed set of memory messages atomically.
+ */
+export async function saveMessages(
+  dbNode: ConnectedNode,
+  messages: MemoryMessageInput[],
+  config: MemoryConfig,
+  deps: OrchestratorDeps,
+): Promise<WorkflowContext> {
+  if (messages.length === 0) return deps.context;
+
   const operationKey =
     dbNode.type === "POSTGRES" ? "_postgresOperation" : "_mongodbOperation";
+
+  const serializedMessages: SerializedMemoryMessage[] = messages.map(
+    (message) => serializeMemoryMessage(message),
+  );
 
   const dbExecutor = deps.getExecutor(dbNode.type);
   return dbExecutor({
@@ -73,9 +146,10 @@ export async function saveMessage(
       ...deps.context,
       _workflowId: config.workflowId,
       _agentNodeId: config.agentNodeId,
-      [operationKey]: "save",
-      _messageToSave: message,
-      _messageRole: role,
+      _sessionId: getSessionId(config),
+      _runId: config.runId,
+      [operationKey]: "saveMany",
+      _messagesToSave: serializedMessages,
     },
     step: deps.step,
     publish: deps.publish,
@@ -90,30 +164,13 @@ export async function saveTurn(
   dbNode: ConnectedNode,
   userMessage: string,
   assistantMessage: string,
-  config: { workflowId: string; agentNodeId: string },
+  config: MemoryConfig,
   deps: OrchestratorDeps,
 ): Promise<WorkflowContext> {
-  let ctx = deps.context;
-
-  if (userMessage) {
-    ctx = await saveMessage(
-      dbNode,
-      userMessage,
-      "user",
-      config,
-      { ...deps, context: ctx },
-    );
-  }
-
+  const messages: MemoryMessageInput[] = [];
+  if (userMessage) messages.push({ role: "user", content: userMessage });
   if (assistantMessage) {
-    ctx = await saveMessage(
-      dbNode,
-      assistantMessage,
-      "assistant",
-      config,
-      { ...deps, context: ctx },
-    );
+    messages.push({ role: "assistant", content: assistantMessage });
   }
-
-  return ctx;
+  return saveMessages(dbNode, messages, config, deps);
 }

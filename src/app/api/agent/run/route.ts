@@ -1,9 +1,10 @@
-import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
-import { headers } from "next/headers";
-import { auth } from "@/lib/auth";
-import { inngest } from "@/inngest/client";
 import { createId } from "@paralleldrive/cuid2";
+import { headers } from "next/headers";
+import { type NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+import { inngest } from "@/inngest/client";
+import { auth } from "@/lib/auth";
+import prisma from "@/lib/db";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,7 +12,12 @@ export const dynamic = "force-dynamic";
 const requestSchema = z.object({
   workflowId: z.string().min(1, "workflowId is required"),
   input: z.string().optional(),
-  sessionId: z.string().optional(),
+  sessionId: z
+    .string()
+    .min(1)
+    .max(128)
+    .regex(/^[a-zA-Z0-9:_-]+$/, "sessionId contains unsupported characters")
+    .optional(),
   initialData: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -32,14 +38,24 @@ export async function POST(request: NextRequest) {
     });
 
     if (!session?.user?.id) {
-      return NextResponse.json(
-        { error: "Unauthorized" },
-        { status: 401 },
-      );
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     // Validate request body
-    const body = await request.json();
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch (error) {
+      return NextResponse.json(
+        {
+          error: "Invalid JSON",
+          details:
+            error instanceof Error ? error.message : "Malformed request body",
+        },
+        { status: 400 },
+      );
+    }
+
     const parsed = requestSchema.safeParse(body);
 
     if (!parsed.success) {
@@ -57,16 +73,36 @@ export async function POST(request: NextRequest) {
 
     const { workflowId, input, sessionId, initialData } = parsed.data;
 
+    const workflow = await prisma.workflow.findFirst({
+      where: {
+        id: workflowId,
+        userId: session.user.id,
+      },
+      select: { id: true },
+    });
+
+    if (!workflow) {
+      return NextResponse.json(
+        { error: "Workflow not found" },
+        { status: 404 },
+      );
+    }
+
     // Trigger workflow execution via Inngest
     const eventId = createId();
+    const safeInitialData = { ...(initialData || {}) };
+    delete safeInitialData._sessionId;
+    delete safeInitialData._workflowId;
+    delete safeInitialData._agentNodeId;
+
     await inngest.send({
       name: "workflows/execute.workflow",
       data: {
         workflowId,
         initialData: {
-          ...initialData,
+          ...safeInitialData,
           ...(input ? { _userInput: input } : {}),
-          ...(sessionId ? { _sessionId: sessionId } : {}),
+          _sessionId: sessionId || "default",
         },
       },
       id: eventId,
@@ -81,10 +117,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     console.error("[/api/agent/run] Error:", error);
     return NextResponse.json(
-      {
-        error: "Internal server error",
-        message: error instanceof Error ? error.message : "Unknown error",
-      },
+      { error: "Internal server error" },
       { status: 500 },
     );
   }

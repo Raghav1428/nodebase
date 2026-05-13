@@ -1,8 +1,8 @@
-import type { NodeExecutor, WorkflowContext } from "@/features/executions/types";
 import { NonRetriableError } from "inngest";
+import type { NodeExecutor } from "@/features/executions/types";
+import { NodeType } from "@/generated/prisma";
 import { aiAgentChannel } from "@/inngest/channels/ai-agent";
 import prisma from "@/lib/db";
-import { AIProvider, DATABASE, TOOLS, NodeType } from "@/generated/prisma";
 import { getExecutor } from "../../lib/executor-registry";
 import { runAgent } from "./agent/orchestrator";
 import type { AgentConfig, ConnectedNode } from "./agent/types";
@@ -13,6 +13,7 @@ type AiAgentData = {
   maxIterations?: number;
   tokenBudget?: number;
   trimStrategy?: "heuristic" | "none";
+  exposeMemoryAsTools?: boolean;
 };
 
 const AI_MODEL_NODE_TYPES: string[] = [
@@ -56,67 +57,58 @@ export const aiAgentExecutor: NodeExecutor<AiAgentData> = async ({
 
   try {
     if (!data.variableName) {
-      throw new NonRetriableError(
-        "AI Agent Node: Variable name is required",
-      );
+      throw new NonRetriableError("AI Agent Node: Variable name is required");
     }
 
     // -----------------------------------------------------------------
     // Resolve connected nodes (unchanged from original)
     // -----------------------------------------------------------------
-    const connectedNodes = await step.run(
-      "find-connected-nodes",
-      async () => {
-        const thisNode = await prisma.node.findUnique({
-          where: { id: nodeId },
-          select: { workflowId: true },
-        });
+    const connectedNodes = await step.run("find-connected-nodes", async () => {
+      const thisNode = await prisma.node.findUnique({
+        where: { id: nodeId },
+        select: { workflowId: true },
+      });
 
-        if (!thisNode) return null;
+      if (!thisNode) return null;
 
-        const incomingConnections = await prisma.connection.findMany({
-          where: {
-            workflowId: thisNode.workflowId,
-            toNodeId: nodeId,
-          },
-          select: {
-            fromNodeId: true,
-            toInput: true,
-          },
-        });
+      const incomingConnections = await prisma.connection.findMany({
+        where: {
+          workflowId: thisNode.workflowId,
+          toNodeId: nodeId,
+        },
+        select: {
+          fromNodeId: true,
+          toInput: true,
+        },
+      });
 
-        const sourceNodeIds = incomingConnections.map((c) => c.fromNodeId);
-        const sourceNodes = await prisma.node.findMany({
-          where: { id: { in: sourceNodeIds } },
-          select: { id: true, type: true, data: true },
-        });
+      const sourceNodeIds = incomingConnections.map((c) => c.fromNodeId);
+      const sourceNodes = await prisma.node.findMany({
+        where: { id: { in: sourceNodeIds } },
+        select: { id: true, type: true, data: true },
+      });
 
-        const connectionMap: Record<string, (typeof sourceNodes)[0]> = {};
-        for (const conn of incomingConnections) {
-          const sourceNode = sourceNodes.find(
-            (n) => n.id === conn.fromNodeId,
-          );
-          if (sourceNode) {
-            connectionMap[conn.toInput || "default"] = sourceNode;
-          }
+      const connectionMap: Record<string, (typeof sourceNodes)[0]> = {};
+      for (const conn of incomingConnections) {
+        const sourceNode = sourceNodes.find((n) => n.id === conn.fromNodeId);
+        if (sourceNode) {
+          connectionMap[conn.toInput || "default"] = sourceNode;
         }
+      }
 
-        return { connectionMap, workflowId: thisNode.workflowId };
-      },
-    );
+      return { connectionMap, workflowId: thisNode.workflowId };
+    });
 
     if (!connectedNodes) {
-      throw new NonRetriableError(
-        "AI Agent Node: Could not find workflow",
-      );
+      throw new NonRetriableError("AI Agent Node: Could not find workflow");
     }
 
     const { connectionMap, workflowId } = connectedNodes;
 
     // Find AI Model node
-    let foundModelNode: ConnectedNode | undefined = connectionMap[
-      "ai-model"
-    ] as ConnectedNode | undefined;
+    let foundModelNode: ConnectedNode | undefined = connectionMap["ai-model"] as
+      | ConnectedNode
+      | undefined;
     if (!foundModelNode) {
       const allConnectedNodes = Object.values(connectionMap) as ConnectedNode[];
       foundModelNode = allConnectedNodes.find((n) =>
@@ -131,9 +123,9 @@ export const aiAgentExecutor: NodeExecutor<AiAgentData> = async ({
     }
 
     // Find Database node
-    let databaseNode: ConnectedNode | undefined = connectionMap[
-      "database"
-    ] as ConnectedNode | undefined;
+    let databaseNode: ConnectedNode | undefined = connectionMap.database as
+      | ConnectedNode
+      | undefined;
     if (!databaseNode) {
       const allConnectedNodes = Object.values(connectionMap) as ConnectedNode[];
       databaseNode = allConnectedNodes.find((n) =>
@@ -142,9 +134,9 @@ export const aiAgentExecutor: NodeExecutor<AiAgentData> = async ({
     }
 
     // Find Tools node
-    let toolsNode: ConnectedNode | undefined = connectionMap[
-      "tools"
-    ] as ConnectedNode | undefined;
+    let toolsNode: ConnectedNode | undefined = connectionMap.tools as
+      | ConnectedNode
+      | undefined;
     if (!toolsNode) {
       const allConnectedNodes = Object.values(connectionMap) as ConnectedNode[];
       toolsNode = allConnectedNodes.find((n) =>
@@ -159,9 +151,7 @@ export const aiAgentExecutor: NodeExecutor<AiAgentData> = async ({
       AI_MODEL_NODE_TYPES.includes(n.type),
     );
     if (modelNodes.length > 1) {
-      fallbackModelNode = modelNodes.find(
-        (n) => n.id !== foundModelNode!.id,
-      );
+      fallbackModelNode = modelNodes.find((n) => n.id !== foundModelNode?.id);
     }
 
     // -----------------------------------------------------------------
@@ -172,6 +162,7 @@ export const aiAgentExecutor: NodeExecutor<AiAgentData> = async ({
       fallbackModelNode,
       databaseNode,
       toolsNode,
+      exposeMemoryAsTools: data.exposeMemoryAsTools === true,
       maxIterations: data.maxIterations || DEFAULT_AGENT_CONFIG.maxIterations,
       tokenBudget: data.tokenBudget || DEFAULT_AGENT_CONFIG.tokenBudget,
       trimStrategy: data.trimStrategy || DEFAULT_AGENT_CONFIG.trimStrategy,
@@ -212,6 +203,7 @@ export const aiAgentExecutor: NodeExecutor<AiAgentData> = async ({
     const keysToRemove = new Set([
       "_workflowId",
       "_agentNodeId",
+      "_sessionId",
       "_chatHistory",
       "_chatModelResponse",
       "_postgresOperation",
@@ -235,12 +227,12 @@ export const aiAgentExecutor: NodeExecutor<AiAgentData> = async ({
       "_mcpToolResult",
       "_agentIteration",
       "_chatModelResponseMessages",
+      "_messagesToSave",
+      "_runId",
     ]);
 
     const cleanedContext = Object.fromEntries(
-      Object.entries(updatedContext).filter(
-        ([key]) => !keysToRemove.has(key),
-      ),
+      Object.entries(updatedContext).filter(([key]) => !keysToRemove.has(key)),
     );
 
     return {

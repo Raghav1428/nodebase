@@ -54,7 +54,7 @@ describe("trimMessages", () => {
   it("preserves latest tool messages in the preserved window", () => {
     const assistantWithTools: AgentMessage = {
       role: "assistant",
-      content: [{ type: "tool-call", toolCallId: "tc1", toolName: "search", args: {} }],
+      content: [{ type: "tool-call", toolCallId: "tc1", toolName: "search", input: {} }],
     };
     const messages = [
       systemMsg,
@@ -70,6 +70,46 @@ describe("trimMessages", () => {
     // System + last assistant should be preserved
     expect(result.find((m) => m.role === "system")).toBeDefined();
     expect(result.some((m) => m === assistantMsg2)).toBe(true);
+  });
+
+  it("preserves earlier tool cycle when final message is plain assistant", () => {
+    const assistantWithTwoTools: AgentMessage = {
+      role: "assistant",
+      content: [
+        { type: "tool-call", toolCallId: "tc1", toolName: "a", input: {} },
+        { type: "tool-call", toolCallId: "tc2", toolName: "b", input: {} },
+      ],
+    };
+    const combinedTool: AgentMessage = {
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: "tc1",
+          toolName: "a",
+          output: { type: "text", value: "1" },
+        },
+        {
+          type: "tool-result",
+          toolCallId: "tc2",
+          toolName: "b",
+          output: { type: "text", value: "2" },
+        },
+      ],
+    };
+    const finalAssistant: AgentMessage = { role: "assistant", content: "Done." };
+    const messages = [
+      systemMsg,
+      userMsg1,
+      assistantMsg1,
+      assistantWithTwoTools,
+      combinedTool,
+      finalAssistant,
+    ];
+    const result = trimMessages(messages, 80, "heuristic");
+    expect(result.some((m) => m === assistantWithTwoTools)).toBe(true);
+    expect(result.some((m) => m === combinedTool)).toBe(true);
+    expect(result.some((m) => m === finalAssistant)).toBe(true);
   });
 
   it("trims oldest messages first", () => {

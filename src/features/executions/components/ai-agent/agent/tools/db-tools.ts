@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ConnectedNode, ToolDefinition, OrchestratorDeps } from "../types";
+import type { ConnectedNode, OrchestratorDeps, ToolDefinition } from "../types";
 import { DEFAULT_TOOL_METADATA } from "../types";
 
 /**
@@ -14,7 +14,12 @@ import { DEFAULT_TOOL_METADATA } from "../types";
  */
 export function createDbTools(
   dbNode: ConnectedNode,
-  config: { workflowId: string; agentNodeId: string },
+  config: {
+    workflowId: string;
+    agentNodeId: string;
+    sessionId?: string;
+    runId?: string;
+  },
   deps: OrchestratorDeps,
 ): ToolDefinition[] {
   const operationKey =
@@ -25,6 +30,7 @@ export function createDbTools(
   const tools: ToolDefinition[] = [
     {
       name: "query_chat_history",
+      source: "memory",
       description:
         "Query the conversation history from the database. Returns recent messages ordered by time.",
       parameters: z.object({
@@ -33,7 +39,9 @@ export function createDbTools(
           .min(1)
           .max(100)
           .optional()
-          .describe("Maximum number of messages to retrieve (1-100, default 20)"),
+          .describe(
+            "Maximum number of messages to retrieve (1-100, default 20)",
+          ),
       }),
       metadata: {
         ...DEFAULT_TOOL_METADATA,
@@ -59,6 +67,7 @@ export function createDbTools(
             ...deps.context,
             _workflowId: config.workflowId,
             _agentNodeId: config.agentNodeId,
+            _sessionId: config.sessionId || "default",
             [operationKey]: "query",
           },
           step: deps.step,
@@ -66,7 +75,9 @@ export function createDbTools(
         });
 
         const result = updatedContext[resultKey] as Record<string, unknown>;
-        const chatHistory = (result?.chatHistory as Array<{ role: string; content: string }>) || [];
+        const chatHistory =
+          (result?.chatHistory as Array<{ role: string; content: string }>) ||
+          [];
 
         if (chatHistory.length === 0) {
           return "No conversation history found.";
@@ -78,13 +89,11 @@ export function createDbTools(
 
     {
       name: "save_note",
+      source: "memory",
       description:
-        "Save a note or message to the conversation database. Use this to persist important information.",
+        "Save a note or message to the conversation database. You MUST provide the 'content' string argument with the text you want to save. Example: {\"content\": \"Meeting scheduled for June 15\"}.",
       parameters: z.object({
-        content: z
-          .string()
-          .min(1)
-          .describe("The message content to save"),
+        content: z.string().min(1).describe("The message content to save"),
         role: z
           .enum(["user", "assistant"])
           .optional()
@@ -113,6 +122,8 @@ export function createDbTools(
             ...deps.context,
             _workflowId: config.workflowId,
             _agentNodeId: config.agentNodeId,
+            _sessionId: config.sessionId || "default",
+            _runId: config.runId,
             [operationKey]: "save",
             _messageToSave: parsed.content,
             _messageRole: parsed.role || "assistant",
