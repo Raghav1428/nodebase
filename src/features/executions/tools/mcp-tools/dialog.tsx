@@ -27,7 +27,14 @@ import {
 import z from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
-import { useEffect } from "react";
+import { useCredentialByType } from "@/features/credentials/hooks/use-credentials";
+import { CredentialType } from "@/generated/prisma";
+import Image from "next/image";
+import { Plus } from "lucide-react";
+import { AddCredentialDialog } from "@/features/credentials/components/add-credential-dialog";
+import { useQueryClient } from "@tanstack/react-query";
+import { useTRPC } from "@/trpc/client";
+import { useState, useEffect } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Globe, Terminal, Wifi } from "lucide-react";
@@ -37,6 +44,7 @@ const formSchema = z.object({
     serverUrl: z.string().optional(),
     command: z.string().optional(),
     args: z.string().optional(),
+    credentialId: z.string().optional(),
 });
 
 export type McpToolsFormValues = z.infer<typeof formSchema>;
@@ -55,6 +63,11 @@ export const McpToolsDialog = ({
     defaultValues = {},
 }: Props) => {
 
+    const { data: credentials, isLoading: isLoadingCredentials } = useCredentialByType(CredentialType.HTTP_AUTH);
+    const queryClient = useQueryClient();
+    const trpc = useTRPC();
+    const [addCredentialOpen, setAddCredentialOpen] = useState(false);
+
     const form = useForm<McpToolsFormValues>({
         resolver: zodResolver(formSchema),
         defaultValues: {
@@ -62,6 +75,7 @@ export const McpToolsDialog = ({
             serverUrl: defaultValues.serverUrl || '',
             command: defaultValues.command || '',
             args: defaultValues.args || '',
+            credentialId: defaultValues.credentialId || '',
         },
     });
 
@@ -74,9 +88,15 @@ export const McpToolsDialog = ({
                 serverUrl: defaultValues.serverUrl || "",
                 command: defaultValues.command || "",
                 args: defaultValues.args || "",
+                credentialId: defaultValues.credentialId || "",
             });
         }
     }, [open, defaultValues, form]);
+
+    const handleCredentialCreated = (credentialId: string) => {
+        queryClient.invalidateQueries(trpc.credentials.getByType.queryOptions({ type: CredentialType.HTTP_AUTH }));
+        form.setValue("credentialId", credentialId);
+    };
 
     const handleSubmit = (values: McpToolsFormValues) => {
         onSubmit(values);
@@ -84,7 +104,8 @@ export const McpToolsDialog = ({
     };
 
     return (
-        <Dialog open={open} onOpenChange={onOpenChange} >
+        <>
+            <Dialog open={open} onOpenChange={onOpenChange} >
             <DialogContent className="max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                     <DialogTitle>
@@ -150,28 +171,77 @@ export const McpToolsDialog = ({
                         />
 
                         {(watchTransportType === "sse" || watchTransportType === "http") && (
-                            <FormField 
-                                control={form.control}
-                                name="serverUrl"
-                                render={({ field }) => (
-                                    <FormItem>
-                                        <FormLabel>Server URL</FormLabel>
-                                        <FormControl>
-                                            <Input 
-                                                placeholder={watchTransportType === "sse" 
-                                                    ? "https://mcp.example.com/sse" 
-                                                    : "https://mcp.example.com/api"
-                                                }
-                                                {...field} 
-                                            />
-                                        </FormControl>
-                                        <FormDescription>
-                                            Full URL to the MCP server endpoint.
-                                        </FormDescription>
-                                        <FormMessage />
-                                    </FormItem>
-                                )}
-                            />
+                            <>
+                                <FormField 
+                                    control={form.control}
+                                    name="serverUrl"
+                                    render={({ field }) => (
+                                        <FormItem>
+                                            <FormLabel>Server URL</FormLabel>
+                                            <FormControl>
+                                                <Input 
+                                                    placeholder={watchTransportType === "sse" 
+                                                        ? "https://mcp.example.com/sse" 
+                                                        : "https://mcp.example.com/api"
+                                                    }
+                                                    {...field} 
+                                                />
+                                            </FormControl>
+                                            <FormDescription>
+                                                Full URL to the MCP server endpoint.
+                                            </FormDescription>
+                                            <FormMessage />
+                                        </FormItem>
+                                    )}
+                                />
+                                
+                                <FormField
+                                    control={form.control}
+                                    name="credentialId"
+                                    render={({ field }) => (
+                                        <FormItem>
+                                            <FormLabel>HTTP Authentication (Optional)</FormLabel>
+                                            <Select
+                                                onValueChange={(value) => {
+                                                    if (value === "__add_new__") {
+                                                        setAddCredentialOpen(true);
+                                                    } else {
+                                                        field.onChange(value);
+                                                    }
+                                                }}
+                                                value={field.value || undefined}
+                                                disabled={isLoadingCredentials}
+                                            >
+                                                <FormControl>
+                                                    <SelectTrigger className="w-full">
+                                                        <SelectValue placeholder={!field.value && credentials?.length ? "No authentication" : credentials?.length ? "Select authentication" : "No HTTP Auth credentials - Add one"} />
+                                                    </SelectTrigger>
+                                                </FormControl>
+                                                <SelectContent>
+                                                    {credentials?.map((credential) => (
+                                                        <SelectItem key={credential.id} value={credential.id}>
+                                                            <div className="flex items-center gap-2">
+                                                                <Globe className="h-4 w-4" />
+                                                                <span>{credential.name}</span>
+                                                            </div>
+                                                        </SelectItem>
+                                                    ))}
+                                                    <SelectItem value="__add_new__" className="hover:text-primary">
+                                                        <div className="flex items-center gap-2">
+                                                            <Plus className="h-4 w-4" />
+                                                            <span>Add new credential...</span>
+                                                        </div>
+                                                    </SelectItem>
+                                                </SelectContent>
+                                            </Select>
+                                            <FormDescription>
+                                                Select a credential to inject custom headers into the requests.
+                                            </FormDescription>
+                                            <FormMessage />
+                                        </FormItem>
+                                    )}
+                                />
+                            </>
                         )}
 
                         {watchTransportType === "stdio" && (
@@ -224,5 +294,13 @@ export const McpToolsDialog = ({
                 </Form>
             </DialogContent>
         </Dialog>
+
+        <AddCredentialDialog
+            open={addCredentialOpen}
+            onOpenChange={setAddCredentialOpen}
+            credentialType={CredentialType.HTTP_AUTH}
+            onSuccess={handleCredentialCreated}
+        />
+    </>
     )
 };

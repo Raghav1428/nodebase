@@ -86,6 +86,11 @@ const credentialTypeOptions = [
         value: CredentialType.STRIPE,
         label: "Stripe",
         logo: "/logos/stripe.svg"
+    },
+    {
+        value: CredentialType.HTTP_AUTH,
+        label: "HTTP Auth",
+        logo: "/logos/http.svg"
     }
 ]
 
@@ -116,6 +121,8 @@ const getValueHelperText = (type: CredentialType) => {
             return undefined; // Handled by specific fields
         case CredentialType.STRIPE:
             return "Signing secret starting with 'whsec_'";
+        case CredentialType.HTTP_AUTH:
+            return `{"Authorization": "Bearer ..."}`;
         default:
             return undefined;
     }

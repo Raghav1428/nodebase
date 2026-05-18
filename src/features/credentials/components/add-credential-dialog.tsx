@@ -114,6 +114,13 @@ const credentialTypeConfig: Record<CredentialType, { label: string; logo: string
         valueLabel: "Webhook Secret",
         valueHelperText: "Found in Stripe Dashboard → Developers → Webhooks → Signing secret",
     },
+    [CredentialType.HTTP_AUTH]: {
+        label: "HTTP Authentication",
+        logo: "/logos/http.svg",
+        valuePlaceholder: '{"Authorization": "Bearer ..."}',
+        valueLabel: "HTTP Headers (JSON)",
+        valueHelperText: "Enter a valid JSON object containing HTTP headers",
+    },
 };
 
 export const AddCredentialDialog = ({
@@ -151,6 +158,15 @@ export const AddCredentialDialog = ({
     }, [open, form]);
 
     const handleSubmit = async (values: FormValues) => {
+        if (credentialType === CredentialType.HTTP_AUTH) {
+            try {
+                JSON.parse(values.value);
+            } catch (e) {
+                form.setError("value", { message: "Must be valid JSON" });
+                return;
+            }
+        }
+
         try {
             const result = await createCredential.mutateAsync({
                 name: values.name,
@@ -348,12 +364,12 @@ export const AddCredentialDialog = ({
                                 <FormItem>
                                     <FormLabel>{config.valueLabel}</FormLabel>
                                     <FormControl>
-                                        {credentialType === CredentialType.MONGODB ? (
+                                        {credentialType === CredentialType.MONGODB || credentialType === CredentialType.HTTP_AUTH ? (
                                             <Textarea
                                                 placeholder={config.valuePlaceholder}
                                                 disabled={createCredential.isPending}
                                                 className="font-mono text-sm"
-                                                rows={3}
+                                                rows={4}
                                                 {...field}
                                             />
                                         ) : (

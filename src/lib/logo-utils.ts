@@ -11,6 +11,7 @@ export const BLACK_LOGOS = [
     "/logos/ai-agent.svg",
     "/logos/email.svg",
     "/logos/webhook.svg",
+    "/logos/http.svg",
 ] as const;
 
 /**

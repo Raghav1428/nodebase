@@ -11,6 +11,7 @@ import { jsonSchema } from 'ai';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { parseArgs } from './parse-args';
 
 // Export the McpToolsConfig type for consumers
@@ -19,6 +20,7 @@ export interface McpToolsConfig {
     serverUrl?: string;
     command?: string;
     args?: string;
+    headers?: Record<string, string>;
 }
 
 export interface McpToolSchemasResult {
@@ -26,6 +28,7 @@ export interface McpToolSchemasResult {
     toolCount: number;
     toolNames: string[];
     cleanup: () => Promise<void>;
+    client?: Client;
 }
 
 /**
@@ -154,7 +157,7 @@ function buildToolsFromMcpList(
  * Returns only tool schemas (without executing them) so the AI Agent can pass them to the LLM.
  */
 export async function getMcpToolSchemas(config: McpToolsConfig): Promise<McpToolSchemasResult> {
-    const { transportType, serverUrl, command, args } = config;
+    const { transportType, serverUrl, command, args, headers } = config;
 
     // Validate configuration BEFORE creating client to avoid resource leaks
     if (transportType === 'stdio') {
@@ -198,10 +201,13 @@ export async function getMcpToolSchemas(config: McpToolsConfig): Promise<McpTool
                 cleanup: async () => {
                     await client.close();
                 },
+                client,
             };
-        } else {
-            // SSE or HTTP transport
-            const transport = new SSEClientTransport(new URL(serverUrl!));
+        } else if (transportType === 'sse') {
+            const transport = new SSEClientTransport(new URL(serverUrl!), {
+                requestInit: headers ? { headers } : undefined,
+                eventSourceInit: headers ? { headers } as any : undefined,
+            });
 
             await client.connect(transport);
 
@@ -215,6 +221,27 @@ export async function getMcpToolSchemas(config: McpToolsConfig): Promise<McpTool
                 cleanup: async () => {
                     await client.close();
                 },
+                client,
+            };
+        } else {
+            // HTTP transport
+            const transport = new StreamableHTTPClientTransport(new URL(serverUrl!), {
+                requestInit: headers ? { headers } : undefined,
+            });
+
+            await client.connect(transport);
+
+            const listResult = await client.listTools();
+            const { nativeTools, toolNames } = buildToolsFromMcpList(listResult);
+
+            return {
+                tools: nativeTools,
+                toolCount: toolNames.length,
+                toolNames: toolNames,
+                cleanup: async () => {
+                    await client.close();
+                },
+                client,
             };
         }
     } catch (error) {
@@ -233,7 +260,7 @@ export async function getMcpToolSchemas(config: McpToolsConfig): Promise<McpTool
  * Evaluates the result and returns it as a string format (ideal for feeding back into the AI agent).
  */
 export async function executeMcpTool(config: McpToolsConfig, toolName: string, toolArgs: Record<string, unknown>): Promise<string> {
-    const { transportType, serverUrl, command, args } = config;
+    const { transportType, serverUrl, command, args, headers } = config;
 
     const client = new Client({
         name: 'nodebase-mcp-executor',
@@ -245,8 +272,16 @@ export async function executeMcpTool(config: McpToolsConfig, toolName: string, t
             const argsArray = parseArgs(args);
             const transport = new StdioClientTransport({ command: command!, args: argsArray, stderr: 'ignore' });
             await client.connect(transport);
+        } else if (transportType === 'sse') {
+            const transport = new SSEClientTransport(new URL(serverUrl!), {
+                requestInit: headers ? { headers } : undefined,
+                eventSourceInit: headers ? { headers } as any : undefined,
+            });
+            await client.connect(transport);
         } else {
-            const transport = new SSEClientTransport(new URL(serverUrl!));
+            const transport = new StreamableHTTPClientTransport(new URL(serverUrl!), {
+                requestInit: headers ? { headers } : undefined,
+            });
             await client.connect(transport);
         }
 

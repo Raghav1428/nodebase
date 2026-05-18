@@ -156,6 +156,7 @@ const credentialLogos: Record<CredentialType, string> = {
     [CredentialType.EMAIL_GMAIL]: "/logos/google.svg",
     [CredentialType.GOOGLE_SHEETS]: "/logos/google.svg",
     [CredentialType.STRIPE]: "/logos/stripe.svg", 
+    [CredentialType.HTTP_AUTH]: "/logos/http.svg",
 }
 
 export const CredentialsItem = ({ data }: { data: Omit<Credential, "value"> }) => {

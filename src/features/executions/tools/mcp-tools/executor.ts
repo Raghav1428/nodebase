@@ -3,6 +3,8 @@ import { NonRetriableError } from "inngest";
 import Handlebars from "handlebars";
 import { mcpToolsChannel } from "@/inngest/channels/mcp-tools";
 import { getMcpToolSchemas, executeMcpTool, type McpToolsConfig } from "./native-mcp-tools";
+import prisma from "@/lib/db";
+import { decrypt } from "@/lib/encryption";
 
 Handlebars.registerHelper("json", (context) => {
     const jsonString = JSON.stringify(context);
@@ -15,13 +17,14 @@ export type McpToolsData = {
     transportType?: "sse" | "stdio" | "http";
     command?: string;
     args?: string;
+    credentialId?: string;
 }
 
 /**
  * Converts McpToolsData to McpToolsConfig.
  * Validates transport-specific required fields before building the config.
  */
-export function getMcpConfigFromNodeData(data: McpToolsData): McpToolsConfig {
+export function getMcpConfigFromNodeData(data: McpToolsData, headers?: Record<string, string>): McpToolsConfig {
     const transportType = data.transportType || "sse";
 
     // Validate transport-specific required fields
@@ -44,6 +47,7 @@ export function getMcpConfigFromNodeData(data: McpToolsData): McpToolsConfig {
         serverUrl: data.serverUrl,
         command: data.command,
         args: data.args,
+        headers,
     };
 }
 
@@ -57,7 +61,7 @@ export function getMcpConfigFromNodeData(data: McpToolsData): McpToolsConfig {
  * When workflow executor tries to run it independently:
  * - Should not happen (MCP Tools must be connected to AI Agent)
  */
-export const mcpToolsExecutor: NodeExecutor<McpToolsData> = async ({ data, nodeId, context, step, publish }) => {
+export const mcpToolsExecutor: NodeExecutor<McpToolsData> = async ({ data, nodeId, userId, context, step, publish }) => {
     const mcpMode = context._mcpMode as 'getSchemas' | 'executeTool' | undefined;
 
     if (!mcpMode) {
@@ -76,7 +80,33 @@ export const mcpToolsExecutor: NodeExecutor<McpToolsData> = async ({ data, nodeI
     });
 
     try {
-        const mcpConfig = getMcpConfigFromNodeData(data);
+        let headers: Record<string, string> | undefined;
+        if (data.credentialId && (data.transportType === "sse" || data.transportType === "http")) {
+            let credential;
+            if (context._agentIteration) {
+                credential = await prisma.credential.findUnique({
+                    where: { id: data.credentialId, userId },
+                });
+            } else {
+                credential = await step.run(`get-httpauth-credential-${nodeId}`, () => {
+                    return prisma.credential.findUnique({
+                        where: { id: data.credentialId, userId },
+                    });
+                });
+            }
+
+            if (credential) {
+                try {
+                    headers = JSON.parse(decrypt(credential.value));
+                } catch (e) {
+                    throw new Error("MCP Tools Node: HTTP Auth credential is not valid JSON.");
+                }
+            } else {
+                 throw new Error("MCP Tools Node: HTTP Auth credential not found.");
+            }
+        }
+
+        const mcpConfig = getMcpConfigFromNodeData(data, headers);
         
         let resultContext = { ...context };
 
