@@ -154,6 +154,7 @@ enum CredentialType {
   EMAIL_GMAIL
   GOOGLE_SHEETS
   STRIPE
+  HTTP_AUTH
 }
 
 enum NodeType {

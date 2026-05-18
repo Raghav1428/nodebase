@@ -34,6 +34,7 @@ import { googleSheetsChannel } from "./channels/google-sheets";
 export const executeWorkflow = inngest.createFunction(
   {
     id: "execute-workflow",
+    retries: 3,
     onFailure: async ({ event, step }) => {
       return prisma.execution.updateMany({
         where: { inngestEventId: event.data.event.id },

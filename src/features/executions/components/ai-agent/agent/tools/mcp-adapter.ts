@@ -29,14 +29,36 @@ export async function loadMcpTools(
   toolsNode: ConnectedNode,
   _deps: OrchestratorDeps,
 ): Promise<McpLoadResult> {
-  const mcpConfig = getMcpConfigFromNodeData(
-    toolsNode.data as {
-      serverUrl?: string;
-      transportType?: "sse" | "stdio" | "http";
-      command?: string;
-      args?: string;
-    },
-  );
+  const data = toolsNode.data as {
+    serverUrl?: string;
+    transportType?: "sse" | "stdio" | "http";
+    command?: string;
+    args?: string;
+    credentialId?: string;
+  };
+
+  let headers: Record<string, string> | undefined;
+
+  if (data.credentialId && (data.transportType === "sse" || data.transportType === "http")) {
+    const credential = await _deps.step.run(`get-mcp-credential-${toolsNode.id}`, async () => {
+        // dynamic imports to avoid breaking edge configs if any, though Inngest runs on node
+        const { default: prisma } = await import("@/lib/db");
+        return prisma.credential.findUnique({
+            where: { id: data.credentialId as string, userId: _deps.userId },
+        });
+    });
+
+    if (credential) {
+        const { decrypt } = await import("@/lib/encryption");
+        try {
+            headers = JSON.parse(decrypt(credential.value));
+        } catch (e) {
+            console.error("Failed to parse MCP HTTP Auth credential", e);
+        }
+    }
+  }
+
+  const mcpConfig = getMcpConfigFromNodeData(data, headers);
 
   const schemasResult = await getMcpToolSchemas(mcpConfig);
 
@@ -63,6 +85,22 @@ export async function loadMcpTools(
         timeoutMs: 30_000,
       },
       execute: async (args: Record<string, unknown>): Promise<string> => {
+        if (schemasResult.client) {
+             const result = await schemasResult.client.callTool({
+                name: toolName,
+                arguments: args,
+             });
+             // Extract text content from MCP result format
+             if (result.content && Array.isArray(result.content)) {
+                 const textContent = result.content
+                     .filter((c: { type: string }) => c.type === 'text')
+                     .map((c: { type: string; text?: string }) => c.text || '')
+                     .join('\n');
+                 return textContent || JSON.stringify(result);
+             }
+             return JSON.stringify(result);
+        }
+        // fallback
         return executeMcpTool(mcpConfig, toolName, args);
       },
     });
